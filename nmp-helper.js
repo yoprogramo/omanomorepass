@@ -67,16 +67,30 @@ function parseArgs(argv) {
 }
 
 function validateTicket(data) {
-  if (!schema(data, ['resultado', 'ticket'], []) || data.resultado !== 'ok'
+  if (!schema(data, ['resultado', 'ticket'], ['token', 'expira', 'expiryts']) || data.resultado !== 'ok'
       || !boundedString(data.ticket, limits.ticket, true) || !/^[A-Za-z0-9_-]+$/.test(data.ticket))
     throw new Error('Invalid ticket response')
+  // The API also returns bounded metadata. It is not used as the local QR token.
+  if (Object.prototype.hasOwnProperty.call(data, 'token')
+      && (typeof data.token !== 'string' || !/^[A-Za-z0-9]{12}$/.test(data.token)))
+    throw new Error('Invalid ticket metadata')
+  if (Object.prototype.hasOwnProperty.call(data, 'expira')
+      && (typeof data.expira !== 'string' || !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(data.expira)))
+    throw new Error('Invalid ticket metadata')
+  if (Object.prototype.hasOwnProperty.call(data, 'expiryts')
+      && (!Number.isSafeInteger(data.expiryts) || data.expiryts <= 0))
+    throw new Error('Invalid ticket metadata')
   return data.ticket
 }
 
-function validatePoll(data) {
-  if (!schema(data, ['resultado', 'grant'], ['usuario', 'password', 'extra'])
-      || data.resultado !== 'ok' || !['waiting', 'grant', 'deny', 'expired'].includes(data.grant))
+function validatePoll(data, expectedTicket) {
+  if (!schema(data, ['resultado', 'grant'], ['ticket', 'usuario', 'password', 'extra'])
+      || data.resultado !== 'ok' || !['inicial', 'waiting', 'grant', 'deny', 'expired'].includes(data.grant))
     throw new Error('Invalid polling response')
+  if (Object.prototype.hasOwnProperty.call(data, 'ticket')
+      && (!boundedString(data.ticket, limits.ticket, true) || !/^[A-Za-z0-9_-]+$/.test(data.ticket)
+          || (expectedTicket !== undefined && data.ticket !== expectedTicket)))
+    throw new Error('Invalid polling ticket')
   for (const [key, max] of [['usuario', limits.user], ['password', limits.encrypted], ['extra', limits.extra]]) {
     if (Object.prototype.hasOwnProperty.call(data, key) && !boundedString(data[key], max, false))
       throw new Error('Invalid credential field')
@@ -181,7 +195,7 @@ async function main() {
       schedule()
       return
     }
-    try { validatePoll(resp) } catch (e) {
+    try { validatePoll(resp, ticket) } catch (e) {
       return finish({ event: 'error', message: 'Invalid polling response' }, 1)
     }
     const grant = resp.grant

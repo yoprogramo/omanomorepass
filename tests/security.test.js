@@ -144,6 +144,63 @@ test('API schemas reject type, size, cardinality and encrypted envelope violatio
   assert.throws(() => validatePoll({ resultado: 'ok', grant: 'grant' }))
 })
 
+test('API ticket metadata and inicial polling responses are accepted and bounded', () => {
+  const { validateTicket, validatePoll } = require('../nmp-helper')
+  const response = {
+    resultado: 'ok', ticket: 'synthetic-ticket-123', token: 'abcdefghijkl',
+    expira: '2026-12-29 21:00:00', expiryts: 1798574400
+  }
+  assert.equal(validateTicket(response), response.ticket)
+  for (const patch of [
+    { token: null }, { token: {} }, { token: 'x'.repeat(13) }, { token: 'abcdefghijkl\n' },
+    { expira: null }, { expira: {} }, { expira: 'x'.repeat(20) },
+    { expiryts: '1798574400' }, { expiryts: -1 }, { expiryts: Infinity },
+    { expiryts: Number.MAX_SAFE_INTEGER + 1 }, { unexpected: 'value' }
+  ]) assert.throws(() => validateTicket({ ...response, ...patch }))
+
+  for (const grant of ['inicial', 'waiting', 'deny', 'expired']) {
+    const poll = { resultado: 'ok', ticket: response.ticket, grant }
+    assert.equal(validatePoll(poll, response.ticket), poll)
+  }
+  for (const ticket of [null, {}, '', 'x'.repeat(129), 'invalid\n', 'different-ticket'])
+    assert.throws(() => validatePoll({ resultado: 'ok', ticket, grant: 'inicial' }, response.ticket))
+})
+
+test('current API responses generate a QR and keep polling without releasing credentials', async () => {
+  const events = [], timers = []
+  let polls = 0
+  const ticket = 'synthetic-ticket-123'
+  const helper = load({
+    axios: {
+      CancelToken: { source: () => ({ token: {}, cancel() {} }) },
+      post: async url => ({ data: url.endsWith('getid.php')
+        ? { resultado: 'ok', ticket, token: 'SERVERtoken1', expira: '2026-12-29 21:00:00', expiryts: 1798574400 }
+        : { resultado: 'ok', ticket, grant: ++polls === 1 ? 'inicial' : 'waiting' } })
+    },
+    'crypto-js': { AES: { decrypt: () => assert.fail('Waiting must not decrypt credentials') } },
+    'node:child_process': { spawnSync: (file, args, opts) => {
+      // The server metadata must not replace the independently generated token.
+      assert.ok(!opts.input.toString().startsWith('nomorepass://SERVERtoken1'))
+      return { status: 0, stdout: Buffer.from('89504e470d0a1a0a', 'hex') }
+    } },
+    globals: {
+      setTimeout: (fn, ms) => timers.push({ fn, ms }),
+      process: { argv: ['node', 'helper'], env: {}, exit: () => assert.fail('Still waiting'),
+        stdout: { write: line => events.push(JSON.parse(line)) }, stderr: { write() {} } }
+    }
+  })
+  await helper.main()
+  assert.deepEqual(events.map(event => event.event), ['status', 'qr'])
+  for (let i = 0; i < 2; i++) {
+    const next = timers.findIndex(timer => timer.ms === 3000)
+    assert.ok(next >= 0)
+    await timers.splice(next, 1)[0].fn()
+  }
+  assert.equal(polls, 2)
+  assert.ok(timers.some(timer => timer.ms === 3000))
+  assert.deepEqual(events.map(event => event.event), ['status', 'qr'])
+})
+
 test('malformed responses never reach QR generation or decryption', async () => {
   for (const invalidTicket of [true, false]) {
     const events = [], timers = []

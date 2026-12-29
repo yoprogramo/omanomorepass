@@ -7,8 +7,9 @@ BarWidget {
   id: root
   moduleName: "io.github.yoprogramo.omanomorepass"
 
-  implicitWidth: button.implicitWidth
-  implicitHeight: button.implicitHeight
+  // Fill the bar's thickness; WidgetButton supplies the icon slot along it.
+  implicitWidth: root.vertical ? root.barSize : button.implicitWidth
+  implicitHeight: root.vertical ? button.implicitHeight : root.barSize
 
   WidgetButton {
     id: button
